@@ -1,0 +1,71 @@
+// {
+//   "cli": {
+//     "version": ">= 18.8.1",
+//     "appVersionSource": "remote"
+//   },
+//   "build": {
+//     "development": {
+//       "developmentClient": true,
+//       "distribution": "internal"
+//     },
+//     "preview": {
+//       "distribution": "internal"
+//     },
+//     "production": {
+//       "autoIncrement": true
+//     }
+//   },
+//   "submit": {
+//     "production": {}
+//   }
+// }
+
+/* *************** Changed on 08-08-2026 ************************/
+
+// {
+//   "cli": {
+//     "version": ">= 18.8.1",
+//     "appVersionSource": "remote"
+//   },
+//   "build": {
+//     "preview": {
+//       "distribution": "internal",
+//       "android": {
+//         "buildType": "apk"
+//       },
+//       "channel": "preview"
+//     },
+//      "production": {
+//       "channel": "production"
+//     }
+//   }
+// }
+
+
+
+{
+  "cli": {
+    "version": ">= 18.8.1",
+    "appVersionSource": "remote"
+  },
+
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "channel": "development"
+    },
+
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "channel": "preview"
+    },
+
+    "production": {
+      "channel": "production"
+    }
+  }
+}

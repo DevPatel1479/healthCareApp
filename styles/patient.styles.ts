@@ -347,21 +347,31 @@ export const styles = StyleSheet.create({
         borderTopLeftRadius: 24,
         borderTopRightRadius: 24,
 
-        padding: 22,
+        paddingHorizontal: 22,
+        paddingTop: 12,
+        paddingBottom: 22,
 
-        maxHeight: "85%",
+        maxHeight: "90%",
     },
     createTaskHeader: {
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        marginBottom: 20,
+        marginBottom: 16,
     },
 
     createTaskTitle: {
         fontSize: 22,
         fontWeight: "700",
         color: "#111827",
+    },
+    createTaskCloseBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        backgroundColor: "#f3f4f6",
+        alignItems: "center",
+        justifyContent: "center",
     },
 
     inputLabel: {
@@ -386,13 +396,13 @@ export const styles = StyleSheet.create({
 
     categoryContainer: {
         marginTop: 6,
-        gap: 12,
+        gap: 10,
     },
 
     categoryOption: {
         flexDirection: "row",
         alignItems: "center",
-        paddingVertical: 14,
+        paddingVertical: 12,
         paddingHorizontal: 14,
         borderRadius: 16,
         borderWidth: 1.5,
@@ -405,17 +415,84 @@ export const styles = StyleSheet.create({
         backgroundColor: "#eff6ff",
     },
 
-    categoryOptionText: {
-        marginLeft: 12,
-        fontSize: 15,
-        color: "#374151",
-        fontWeight: "500",
+    categoryIconBadge: {
+        width: 34,
+        height: 34,
+        borderRadius: 10,
+        backgroundColor: "#f3f4f6",
+        alignItems: "center",
+        justifyContent: "center",
+        marginLeft: 10,
+    },
+
+    categoryIconBadgeActive: {
+        backgroundColor: "#dbeafe",
+    },
+
+    categoryTextBlock: {
         flex: 1,
+        marginLeft: 10,
+    },
+
+    categoryOptionText: {
+        fontSize: 15,
+        color: "#1f2937",
+        fontWeight: "600",
     },
 
     categoryOptionTextActive: {
-        color: "#2563eb",
+        color: "#1d4ed8",
         fontWeight: "700",
+    },
+
+    categoryOptionSubtitle: {
+        fontSize: 12,
+        color: "#6b7280",
+        marginTop: 2,
+    },
+
+    editScheduleTaskTitle: {
+        fontSize: 15,
+        fontWeight: "600",
+        color: "#1f2937",
+        backgroundColor: "#f8fafc",
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: "#e2e8f0",
+    },
+
+    editScheduleActions: {
+        flexDirection: "row",
+        gap: 10,
+        marginTop: 18,
+    },
+
+    editScheduleCancelBtn: {
+        flex: 1,
+        paddingVertical: 14,
+        borderRadius: 14,
+        backgroundColor: "#f1f5f9",
+        alignItems: "center",
+        justifyContent: "center",
+    },
+
+    editScheduleCancelText: {
+        color: "#475569",
+        fontWeight: "700",
+        fontSize: 15,
+    },
+
+    editScheduleSaveBtn: {
+        flex: 2,
+        paddingVertical: 14,
+        borderRadius: 14,
+        backgroundColor: "#2563eb",
+        alignItems: "center",
+        justifyContent: "center",
+        flexDirection: "row",
+        gap: 6,
     },
 
     radioOuter: {

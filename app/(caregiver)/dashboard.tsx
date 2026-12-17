@@ -39,6 +39,16 @@ import {
   TaskSpeechLanguagePicker,
 } from "@/components/dashboard/TaskTextToSpeech";
 
+import {
+  LocalTaskSchedule,
+  evaluateTaskCompletionWindow,
+  formatLocalScheduleLabel,
+  getScheduleSortValue,
+  resolveSchedulesForTasks,
+  resolveSingleTaskScheduleSync,
+  stripScheduleTag,
+} from "@/utils/localTaskSchedule";
+
 import type {
   SpeechLanguage,
 } from "@/components/dashboard/TaskTextToSpeech";
@@ -118,13 +128,15 @@ const sortTasks = (tasks: TaskAssignment[]) => {
     }
 
     // time sorting
-    const timeA = a.task.scheduled_time
-      ? new Date(a.task.scheduled_time).getTime()
-      : 0;
+    const timeA = getScheduleSortValue(
+      resolveSingleTaskScheduleSync({}, a),
+      a.task.scheduled_time
+    );
 
-    const timeB = b.task.scheduled_time
-      ? new Date(b.task.scheduled_time).getTime()
-      : 0;
+    const timeB = getScheduleSortValue(
+      resolveSingleTaskScheduleSync({}, b),
+      b.task.scheduled_time
+    );
 
     return timeA - timeB;
   });
@@ -235,6 +247,8 @@ export default function CaregiverDashboard() {
   const [loading, setLoading] = useState(true);
   // const [error, setError] = useState("");
   const [tasks, setTasks] = useState<TaskAssignment[]>([]);
+  const [localSchedules, setLocalSchedules] = useState<Record<number, LocalTaskSchedule>>({});
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const [error, setError] = useState<string>("");
   const [selectedTask, setSelectedTask] = useState<TaskAssignment | null>(null);
   const [image, setImage] = useState<string | null>(null);
@@ -551,6 +565,53 @@ export default function CaregiverDashboard() {
     fetchTasks();
   }, [selectedDate]);
 
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowTick(new Date());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const syncSchedules = async () => {
+      const activePatientId =
+        patientInfo?.patient_id ??
+        patientInfo?.id ??
+        tasks.find((t) => t.patient?.patient_id ?? t.patient?.id)?.patient
+          ?.patient_id ??
+        tasks.find((t) => t.patient?.id)?.patient?.id ??
+        null;
+
+      if (activePatientId != null) {
+        const resolved = await resolveSchedulesForTasks(activePatientId, tasks);
+        if (!cancelled) {
+          setLocalSchedules(resolved);
+        }
+        return;
+      }
+
+      // Fallback when patient_id is absent: resolve embedded tags directly
+      const tagOnly: Record<number, LocalTaskSchedule> = {};
+      for (const t of tasks) {
+        const parsed = resolveSingleTaskScheduleSync({}, t);
+        if (parsed) {
+          tagOnly[t.assignment_id] = parsed;
+        }
+      }
+      if (!cancelled) {
+        setLocalSchedules(tagOnly);
+      }
+    };
+
+    void syncSchedules();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tasks, patientInfo]);
+
 
   // ---------------- GROUP BY CATEGORY ----------------
   // ---------------- CATEGORY ORDER ----------------
@@ -602,13 +663,15 @@ export default function CaregiverDashboard() {
       }
 
       // ✅ sort by scheduled time
-      const timeA = a.task.scheduled_time
-        ? new Date(a.task.scheduled_time).getTime()
-        : 0;
+      const timeA = getScheduleSortValue(
+        resolveSingleTaskScheduleSync(localSchedules, a),
+        a.task.scheduled_time
+      );
 
-      const timeB = b.task.scheduled_time
-        ? new Date(b.task.scheduled_time).getTime()
-        : 0;
+      const timeB = getScheduleSortValue(
+        resolveSingleTaskScheduleSync(localSchedules, b),
+        b.task.scheduled_time
+      );
 
       return timeA - timeB;
     });
@@ -680,7 +743,17 @@ export default function CaregiverDashboard() {
 
     if (item.status === "completed") return;
 
+    const schedule = resolveSingleTaskScheduleSync(localSchedules, item);
+    const windowEval = evaluateTaskCompletionWindow(schedule, new Date());
 
+    if (!windowEval.canComplete) {
+      Alert.alert(
+        "Outside Scheduled Window",
+        windowEval.reason ||
+          `This task can only be completed during its scheduled window (${windowEval.windowText ?? ""}).`
+      );
+      return;
+    }
 
     setSelectedTask(item);
     setModalVisible(true);
@@ -1161,22 +1234,43 @@ export default function CaregiverDashboard() {
                       }}
                     >
 
-                      <TaskCard
-                        task={{
-                          id: task.assignment_id,
-                          title: task.task.description,
-                          completed: task.status === "completed",
-                          selected: task.selected,
-                          time: task.task.scheduled_time,
-                        }}
-                        onToggle={() => handleToggle(task)}
-                      />
+                      {(() => {
+                        const schedule = resolveSingleTaskScheduleSync(
+                          localSchedules,
+                          task
+                        );
+                        const windowEval =
+                          !isHistoricalDate && task.status === "pending"
+                            ? evaluateTaskCompletionWindow(schedule, nowTick)
+                            : null;
+                        const scheduleLabel = formatLocalScheduleLabel(
+                          schedule,
+                          task.task.scheduled_time
+                        );
+
+                        return (
+                          <TaskCard
+                            task={{
+                              id: task.assignment_id,
+                              title: stripScheduleTag(task.task.description),
+                              completed: task.status === "completed",
+                              selected: task.selected,
+                              time: task.task.scheduled_time,
+                              category: task.task.task_category,
+                              scheduleLabel,
+                              windowStatus: windowEval?.status,
+                              windowBadgeText: windowEval?.badgeText,
+                            }}
+                            onToggle={() => handleToggle(task)}
+                          />
+                        );
+                      })()}
                       <TaskSpeechButton
                         taskId={task.assignment_id}
-                        text={
+                        text={stripScheduleTag(
                           task.task.translations?.[speechLanguage]?.trim() ||
-                          task.task.description
-                        }
+                            task.task.description
+                        )}
                         language={speechLanguage}
                         isSpeaking={speakingTaskId === task.assignment_id}
                         onSpeechStart={(taskId) => {

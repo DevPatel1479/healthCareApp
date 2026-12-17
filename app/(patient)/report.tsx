@@ -28,6 +28,7 @@ import { useLocalSearchParams } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { styles } from "../../styles/report.styles";
 import { apiClient } from "@/api/apiClient";
+import { stripScheduleTag } from "@/utils/localTaskSchedule";
 
 type ReportItem = {
     completed_task_id: number;
@@ -69,8 +70,8 @@ function ReportTableRow({
     isEven: boolean;
 }) {
     const [expanded, setExpanded] = useState(false);
-    const isLongTask =
-        (item.task_description?.length ?? 0) > 100;
+    const cleanDescription = stripScheduleTag(item.task_description);
+    const isLongTask = cleanDescription.length > 100;
     const isLongObs =
         item.observation_notes && item.observation_notes.length > 100;
 
@@ -96,7 +97,7 @@ function ReportTableRow({
                     style={styles.tableCell}
                     numberOfLines={isLongTask && !expanded ? 3 : undefined}
                 >
-                    {item.task_description ?? "N/A"}
+                    {cleanDescription || "N/A"}
                 </Text>
                 {isLongTask && (
                     <TouchableOpacity
@@ -181,8 +182,8 @@ function ReportCard({
     index: number;
 }) {
     const [expanded, setExpanded] = useState(false);
-    const isLongTask =
-        (item.task_description?.length ?? 0) > 120;
+    const cleanDescription = stripScheduleTag(item.task_description);
+    const isLongTask = cleanDescription.length > 120;
 
     return (
         <View style={styles.card}>
@@ -195,7 +196,7 @@ function ReportCard({
                     style={styles.cardValue}
                     numberOfLines={isLongTask && !expanded ? 3 : undefined}
                 >
-                    {item.task_description ?? "N/A"}
+                    {cleanDescription || "N/A"}
                 </Text>
                 {isLongTask && (
                     <TouchableOpacity
@@ -336,7 +337,7 @@ export default function PatientReportScreen() {
     const getTableData = () => {
         return reports.map((item, index) => [
             index + 1,
-            item.task_description,
+            stripScheduleTag(item.task_description) || "N/A",
             formatISTDateTime(item.completed_at),
             item.caregiver?.full_name ?? "N/A",
             item.observation_notes ?? "N/A",
@@ -351,7 +352,7 @@ export default function PatientReportScreen() {
                     (item, index) => `
                 <tr>
                     <td>${index + 1}</td>
-                    <td>${item.task_description ?? "N/A"}</td>
+                    <td>${stripScheduleTag(item.task_description) || "N/A"}</td>
                     <td>${formatISTDateTime(item.completed_at)}</td>
                     <td>${item.caregiver?.full_name ?? "N/A"}</td>
                     <td>${item.observation_notes ?? "N/A"}</td>

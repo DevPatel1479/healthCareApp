@@ -1,9 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import DateTimePicker, {
     DateTimePickerEvent,
 } from "@react-native-community/datetimepicker";
 
 import SpeechToTaskButton from "@/components/dashboard/SpeechToTaskButton";
+import TaskSchedulePicker from "@/components/dashboard/TaskSchedulePicker";
+import {
+    LocalTaskSchedule,
+    TaskCategory,
+    encodeTaskDescriptionWithSchedule,
+    formatLocalScheduleLabel,
+    getScheduleSortValue,
+    normalizeCategory,
+    resolveSchedulesForTasks,
+    resolveSingleTaskScheduleSync,
+    sanitizeScheduleForCategory,
+    saveLocalScheduleForTask,
+    stripScheduleTag,
+} from "@/utils/localTaskSchedule";
 
 
 
@@ -11,6 +25,7 @@ import SpeechToTaskButton from "@/components/dashboard/SpeechToTaskButton";
 import {
     ActivityIndicator,
     Keyboard,
+    KeyboardAvoidingView,
     Modal,
     SafeAreaView,
     ScrollView,
@@ -171,10 +186,18 @@ export default function PatientDashboard() {
     // CREATE TASK MODAL
     const [modalVisible, setModalVisible] = useState(false);
     const [taskInput, setTaskInput] = useState("");
+    const [taskScheduleDate, setTaskScheduleDate] = useState<string | null>(null);
+    const [taskScheduleTime, setTaskScheduleTime] = useState<string | null>(null);
+    const [localSchedules, setLocalSchedules] = useState<Record<number, LocalTaskSchedule>>({});
+    const localSchedulesRef = useRef<Record<number, LocalTaskSchedule>>({});
+    const [editingScheduleTask, setEditingScheduleTask] = useState<TaskAssignment | null>(null);
+    const [editScheduleDate, setEditScheduleDate] = useState<string | null>(null);
+    const [editScheduleTime, setEditScheduleTime] = useState<string | null>(null);
+    const [savingEditSchedule, setSavingEditSchedule] = useState(false);
 
     const [caregiverModal, setCaregiverModal] = useState(false);
     const [patientName, setPatientName] = useState("Client");
-    const [selectedCategory, setSelectedCategory] = useState(
+    const [selectedCategory, setSelectedCategory] = useState<TaskCategory>(
         "Daily_Routine"
     );
     const [caregiver, setCaregiver] = useState<{
@@ -183,17 +206,28 @@ export default function PatientDashboard() {
         phone: string;
         shift?: string;
     } | null>(null);
-    const categoryOptions = [
+    const categoryOptions: {
+        label: string;
+        subtitle: string;
+        icon: keyof typeof Ionicons.glyphMap;
+        value: TaskCategory;
+    }[] = [
         {
             label: "Daily / Routine Task",
+            subtitle: "Set daily reminder time",
+            icon: "repeat-outline",
             value: "Daily_Routine",
         },
         {
             label: "Unplanned / As and When Required",
+            subtitle: "Anytime or optional date & time",
+            icon: "flash-outline",
             value: "Unplanned_As_Required",
         },
         {
             label: "Periodic",
+            subtitle: "Schedule specific date & time",
+            icon: "calendar-outline",
             value: "Periodic",
         },
     ];
@@ -226,7 +260,7 @@ export default function PatientDashboard() {
     useEffect(() => {
         if (isSelectedDateToday()) {
             console.log("refreshing caregiver ... ");
-            refreshCaregiver();
+            refreshCaregiver().catch(() => {});
         }
     }, [selectedDate]);
 
@@ -251,6 +285,7 @@ export default function PatientDashboard() {
 
         if (isHistoricalDate) {
             setModalVisible(false);
+            setEditingScheduleTask(null);
         }
 
     }, [isHistoricalDate]);
@@ -353,13 +388,21 @@ export default function PatientDashboard() {
                         }
 
                         // OPTIONAL TIME SORT
-                        const timeA = a.task.scheduled_time
-                            ? new Date(a.task.scheduled_time).getTime()
-                            : 0;
+                        const timeA = getScheduleSortValue(
+                            resolveSingleTaskScheduleSync(
+                                localSchedulesRef.current,
+                                a
+                            ),
+                            a.task.scheduled_time
+                        );
 
-                        const timeB = b.task.scheduled_time
-                            ? new Date(b.task.scheduled_time).getTime()
-                            : 0;
+                        const timeB = getScheduleSortValue(
+                            resolveSingleTaskScheduleSync(
+                                localSchedulesRef.current,
+                                b
+                            ),
+                            b.task.scheduled_time
+                        );
 
                         return timeA - timeB;
                     });
@@ -548,7 +591,10 @@ export default function PatientDashboard() {
 
 
     // ---------------- FETCH TASKS ----------------
-    const fetchTasks = async (showLoader = true) => {
+    const fetchTasks = async (
+        showLoader = true,
+        previousAssignmentIds?: Set<number>
+    ) => {
         try {
             if (showLoader) {
                 setLoading(true);
@@ -573,13 +619,26 @@ export default function PatientDashboard() {
                 throw new Error(json.message || "Failed to fetch tasks");
             }
             console.log(json);
-            setTasks(json.data || []);
+            const fetchedTasks: TaskAssignment[] = json.data || [];
+            if (referenceId) {
+                const resolvedSchedules = await resolveSchedulesForTasks(
+                    referenceId,
+                    fetchedTasks,
+                    previousAssignmentIds
+                );
+                localSchedulesRef.current = resolvedSchedules;
+                setLocalSchedules(resolvedSchedules);
+            }
+            setTasks(fetchedTasks);
             // Only if your task API actually returns caregiver
             if (json.caregiver) {
                 setCaregiver(json.caregiver);
             }
             // setCaregiver(json.caregiver || null);
         } catch (err: any) {
+            if (err?.response?.status === 401) {
+                return;
+            }
             const message = err.message || "Something went wrong";
 
             if (showLoader) {
@@ -682,18 +741,88 @@ export default function PatientDashboard() {
                 return statusCompare;
             }
 
-            // ✅ optional secondary sorting by scheduled time
-            const timeA = a.task.scheduled_time
-                ? new Date(a.task.scheduled_time).getTime()
-                : 0;
+            // ✅ optional secondary sorting by scheduled time (local or backend)
+            const timeA = getScheduleSortValue(
+                resolveSingleTaskScheduleSync(localSchedules, a),
+                a.task.scheduled_time
+            );
 
-            const timeB = b.task.scheduled_time
-                ? new Date(b.task.scheduled_time).getTime()
-                : 0;
+            const timeB = getScheduleSortValue(
+                resolveSingleTaskScheduleSync(localSchedules, b),
+                b.task.scheduled_time
+            );
 
             return timeA - timeB;
         });
     });
+
+    const handleSelectCategory = (nextCategory: TaskCategory) => {
+        setSelectedCategory(nextCategory);
+        if (nextCategory === "Daily_Routine") {
+            setTaskScheduleDate(null);
+        }
+    };
+
+    const closeCreateTaskModal = () => {
+        Keyboard.dismiss();
+        setModalVisible(false);
+        setTaskScheduleDate(null);
+        setTaskScheduleTime(null);
+    };
+
+    const openEditScheduleModal = (task: TaskAssignment) => {
+        const existing = resolveSingleTaskScheduleSync(localSchedules, task);
+        const normalizedCategory = normalizeCategory(task.task.task_category);
+        setEditingScheduleTask(task);
+        setEditScheduleDate(
+            normalizedCategory === "Daily_Routine" ? null : existing?.date ?? null
+        );
+        setEditScheduleTime(existing?.time ?? null);
+    };
+
+    const handleSaveEditedSchedule = async () => {
+        if (!editingScheduleTask) return;
+        try {
+            setSavingEditSchedule(true);
+            const referenceId = await AsyncStorage.getItem("reference_id");
+            if (!referenceId) return;
+
+            const normalizedCategory = normalizeCategory(
+                editingScheduleTask.task.task_category
+            );
+            const updatedSchedule = sanitizeScheduleForCategory(
+                normalizedCategory,
+                editScheduleDate,
+                editScheduleTime
+            );
+
+            await saveLocalScheduleForTask(referenceId, {
+                taskId:
+                    editingScheduleTask.task?.task_id ??
+                    editingScheduleTask.task_id ??
+                    null,
+                assignmentId: editingScheduleTask.assignment_id,
+                category: editingScheduleTask.task.task_category,
+                description: editingScheduleTask.task.description,
+                schedule: updatedSchedule,
+            });
+
+            const nextMap = { ...localSchedulesRef.current };
+            if (updatedSchedule) {
+                nextMap[editingScheduleTask.assignment_id] = updatedSchedule;
+            } else {
+                delete nextMap[editingScheduleTask.assignment_id];
+            }
+            localSchedulesRef.current = nextMap;
+            setLocalSchedules(nextMap);
+            setEditingScheduleTask(null);
+        } catch (err) {
+            console.log("Failed to update local schedule:", err);
+            Alert.alert("Error", "Could not save schedule time locally.");
+        } finally {
+            setSavingEditSchedule(false);
+        }
+    };
 
     // ---------------- CREATE TASK ----------------
     const handleCreateTask = async () => {
@@ -718,12 +847,24 @@ export default function PatientDashboard() {
         try {
 
             setCreating(true);
+            const previousAssignmentIds = new Set(
+                tasks.map((t) => t.assignment_id)
+            );
             const referenceId = await AsyncStorage.getItem("reference_id");
+            const localSchedule = sanitizeScheduleForCategory(
+                selectedCategory,
+                taskScheduleDate,
+                taskScheduleTime
+            );
+            const descriptionPayload = encodeTaskDescriptionWithSchedule(
+                taskInput,
+                localSchedule
+            );
             const res = await apiClient.post(
                 ENDPOINTS.createPatientTask(),
                 {
                     patient_id: Number(referenceId),
-                    description: taskInput,
+                    description: descriptionPayload,
 
                     scheduled_time: null,
 
@@ -742,8 +883,31 @@ export default function PatientDashboard() {
                 );
             }
 
-            // refresh
-            await fetchTasks(false);
+            if (localSchedule && referenceId) {
+                const createdTaskId =
+                    json?.data?.task_id ??
+                    json?.data?.task?.task_id ??
+                    json?.task_id ??
+                    null;
+                const createdAssignmentId =
+                    json?.data?.assignment_id ??
+                    json?.assignment_id ??
+                    null;
+
+                await saveLocalScheduleForTask(referenceId, {
+                    taskId: createdTaskId != null ? Number(createdTaskId) : null,
+                    assignmentId:
+                        createdAssignmentId != null
+                            ? Number(createdAssignmentId)
+                            : null,
+                    category: selectedCategory,
+                    description: stripScheduleTag(taskInput),
+                    schedule: localSchedule,
+                });
+            }
+
+            // refresh and bind local schedule to created task
+            await fetchTasks(false, previousAssignmentIds);
 
             // reset
             setModalVisible(false);
@@ -751,10 +915,14 @@ export default function PatientDashboard() {
             setTaskInput("");
 
             setSelectedCategory("Daily_Routine");
+            setTaskScheduleDate(null);
+            setTaskScheduleTime(null);
 
             Alert.alert(
                 "Success",
-                "Task created successfully"
+                localSchedule
+                    ? "Task created and scheduled locally."
+                    : "Task created successfully"
             );
 
         } catch (err: any) {
@@ -1131,13 +1299,29 @@ export default function PatientDashboard() {
                                             <TaskCard
                                                 task={{
                                                     id: task.assignment_id,
-                                                    title: task.task.description,
+                                                    title: stripScheduleTag(
+                                                        task.task.description
+                                                    ),
                                                     completed: task.status === "completed",
                                                     time: task.task.scheduled_time,
+                                                    category: task.task.task_category,
+                                                    scheduleLabel: formatLocalScheduleLabel(
+                                                        resolveSingleTaskScheduleSync(
+                                                            localSchedules,
+                                                            task
+                                                        ),
+                                                        task.task.scheduled_time
+                                                    ),
                                                 }}
                                                 onToggle={() => {
                                                     if (task.status !== "completed") return;
                                                 }}
+                                                onSchedulePress={
+                                                    !isHistoricalDate &&
+                                                    task.status === "pending"
+                                                        ? () => openEditScheduleModal(task)
+                                                        : undefined
+                                                }
                                             />
 
                                             {/* ✅ OBSERVATION SECTION */}
@@ -1290,11 +1474,16 @@ export default function PatientDashboard() {
                 visible={modalVisible}
                 transparent
                 animationType="slide"
+                onRequestClose={closeCreateTaskModal}
             >
 
-                <View style={styles.modalOverlay}>
+                <KeyboardAvoidingView
+                    behavior={Platform.OS === "ios" ? "padding" : undefined}
+                    style={styles.modalOverlay}
+                >
 
                     <View style={styles.createTaskModalBox}>
+                        <View style={styles.sheetHandle} />
 
                         {/* HEADER */}
                         <View style={styles.createTaskHeader}>
@@ -1304,126 +1493,257 @@ export default function PatientDashboard() {
                             </Text>
 
                             <TouchableOpacity
-                                onPress={() => setModalVisible(false)}
+                                onPress={closeCreateTaskModal}
+                                style={styles.createTaskCloseBtn}
                             >
                                 <Ionicons
                                     name="close"
-                                    size={24}
+                                    size={22}
                                     color="#111827"
                                 />
                             </TouchableOpacity>
 
                         </View>
 
-                        {/* TASK INPUT */}
-                        <Text style={styles.inputLabel}>
-                            Task Description
-                        </Text>
-
-                        <TextInput
-                            placeholder="Enter task description..."
-                            value={taskInput}
-                            onChangeText={setTaskInput}
-                            returnKeyType="done"
-                            multiline
-                            onBlur={() => {
-                                // treat as "done editing"
-                            }}
-                            style={styles.createTaskInput}
-                            placeholderTextColor="#9ca3af"
-                        />
-
-                        {/* CATEGORY */}
-                        <Text style={styles.inputLabel}>
-                            Task Category
-                        </Text>
-
-                        <View style={styles.categoryContainer}>
-
-                            {categoryOptions.map((item) => {
-
-                                const selected =
-                                    selectedCategory === item.value;
-
-                                return (
-
-                                    <TouchableOpacity
-                                        key={item.value}
-                                        activeOpacity={0.85}
-                                        style={[
-                                            styles.categoryOption,
-                                            selected &&
-                                            styles.categoryOptionActive
-                                        ]}
-                                        onPress={() =>
-                                            setSelectedCategory(item.value)
-                                        }
-                                    >
-
-                                        <View
-                                            style={[
-                                                styles.radioOuter,
-                                                selected &&
-                                                styles.radioOuterActive
-                                            ]}
-                                        >
-                                            {selected && (
-                                                <View
-                                                    style={styles.radioInner}
-                                                />
-                                            )}
-                                        </View>
-
-                                        <Text
-                                            style={[
-                                                styles.categoryOptionText,
-                                                selected &&
-                                                styles.categoryOptionTextActive
-                                            ]}
-                                        >
-                                            {item.label}
-                                        </Text>
-
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </View>
-
-                        {/* CREATE BUTTON */}
-                        <TouchableOpacity
-                            onPress={handleCreateTask}
-                            style={[
-                                styles.createTaskBtn,
-                                isHistoricalDate &&
-                                styles.disabledCreateTaskBtn,
-                            ]}
-                            disabled={
-                                creating ||
-                                isHistoricalDate
-                            }
-                            activeOpacity={0.85}
+                        <ScrollView
+                            showsVerticalScrollIndicator={false}
+                            keyboardShouldPersistTaps="handled"
+                            contentContainerStyle={{ paddingBottom: 8 }}
                         >
 
-                            {creating ? (
-                                <ActivityIndicator color="#fff" />
-                            ) : (
-                                <>
-                                    <Ionicons
-                                        name="add-circle-outline"
-                                        size={20}
-                                        color="#fff"
-                                    />
+                            {/* TASK INPUT */}
+                            <Text style={styles.inputLabel}>
+                                Task Description
+                            </Text>
 
-                                    <Text style={styles.createTaskBtnText}>
-                                        Create Task
-                                    </Text>
-                                </>
-                            )}
+                            <TextInput
+                                placeholder="Enter task description..."
+                                value={taskInput}
+                                onChangeText={setTaskInput}
+                                returnKeyType="done"
+                                multiline
+                                onBlur={() => {
+                                    // treat as "done editing"
+                                }}
+                                style={styles.createTaskInput}
+                                placeholderTextColor="#9ca3af"
+                            />
 
-                        </TouchableOpacity>
+                            {/* CATEGORY */}
+                            <Text style={styles.inputLabel}>
+                                Task Category
+                            </Text>
+
+                            <View style={styles.categoryContainer}>
+
+                                {categoryOptions.map((item) => {
+
+                                    const selected =
+                                        selectedCategory === item.value;
+
+                                    return (
+
+                                        <TouchableOpacity
+                                            key={item.value}
+                                            activeOpacity={0.85}
+                                            style={[
+                                                styles.categoryOption,
+                                                selected &&
+                                                styles.categoryOptionActive
+                                            ]}
+                                            onPress={() =>
+                                                handleSelectCategory(item.value)
+                                            }
+                                        >
+
+                                            <View
+                                                style={[
+                                                    styles.radioOuter,
+                                                    selected &&
+                                                    styles.radioOuterActive
+                                                ]}
+                                            >
+                                                {selected && (
+                                                    <View
+                                                        style={styles.radioInner}
+                                                    />
+                                                )}
+                                            </View>
+
+                                            <View
+                                                style={[
+                                                    styles.categoryIconBadge,
+                                                    selected &&
+                                                    styles.categoryIconBadgeActive,
+                                                ]}
+                                            >
+                                                <Ionicons
+                                                    name={item.icon}
+                                                    size={18}
+                                                    color={
+                                                        selected
+                                                            ? "#2563eb"
+                                                            : "#6b7280"
+                                                    }
+                                                />
+                                            </View>
+
+                                            <View style={styles.categoryTextBlock}>
+                                                <Text
+                                                    style={[
+                                                        styles.categoryOptionText,
+                                                        selected &&
+                                                        styles.categoryOptionTextActive
+                                                    ]}
+                                                >
+                                                    {item.label}
+                                                </Text>
+                                                <Text
+                                                    style={styles.categoryOptionSubtitle}
+                                                >
+                                                    {item.subtitle}
+                                                </Text>
+                                            </View>
+
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </View>
+
+                            {/* CATEGORY-AWARE LOCAL SCHEDULE PICKER */}
+                            <TaskSchedulePicker
+                                category={selectedCategory}
+                                selectedDate={taskScheduleDate}
+                                selectedTime={taskScheduleTime}
+                                onChangeDate={setTaskScheduleDate}
+                                onChangeTime={setTaskScheduleTime}
+                            />
+
+                            {/* CREATE BUTTON */}
+                            <TouchableOpacity
+                                onPress={handleCreateTask}
+                                style={[
+                                    styles.createTaskBtn,
+                                    isHistoricalDate &&
+                                    styles.disabledCreateTaskBtn,
+                                ]}
+                                disabled={
+                                    creating ||
+                                    isHistoricalDate
+                                }
+                                activeOpacity={0.85}
+                            >
+
+                                {creating ? (
+                                    <ActivityIndicator color="#fff" />
+                                ) : (
+                                    <>
+                                        <Ionicons
+                                            name="add-circle-outline"
+                                            size={20}
+                                            color="#fff"
+                                        />
+
+                                        <Text style={styles.createTaskBtnText}>
+                                            Create Task
+                                        </Text>
+                                    </>
+                                )}
+
+                            </TouchableOpacity>
+
+                        </ScrollView>
 
                     </View>
 
+                </KeyboardAvoidingView>
+            </Modal>
+
+            {/* EDIT LOCAL SCHEDULE MODAL */}
+            <Modal
+                visible={Boolean(editingScheduleTask)}
+                transparent
+                animationType="slide"
+                onRequestClose={() => setEditingScheduleTask(null)}
+            >
+                <View style={styles.modalOverlay}>
+                    <View style={styles.createTaskModalBox}>
+                        <View style={styles.sheetHandle} />
+
+                        <View style={styles.createTaskHeader}>
+                            <Text style={styles.createTaskTitle}>
+                                Schedule Task Time
+                            </Text>
+                            <TouchableOpacity
+                                onPress={() => setEditingScheduleTask(null)}
+                                style={styles.createTaskCloseBtn}
+                            >
+                                <Ionicons
+                                    name="close"
+                                    size={22}
+                                    color="#111827"
+                                />
+                            </TouchableOpacity>
+                        </View>
+
+                        {editingScheduleTask && (
+                            <ScrollView
+                                showsVerticalScrollIndicator={false}
+                                contentContainerStyle={{ paddingBottom: 8 }}
+                            >
+                                <Text
+                                    style={styles.editScheduleTaskTitle}
+                                    numberOfLines={2}
+                                >
+                                    {stripScheduleTag(
+                                        editingScheduleTask.task.description
+                                    )}
+                                </Text>
+
+                                <TaskSchedulePicker
+                                    category={normalizeCategory(
+                                        editingScheduleTask.task.task_category
+                                    )}
+                                    selectedDate={editScheduleDate}
+                                    selectedTime={editScheduleTime}
+                                    onChangeDate={setEditScheduleDate}
+                                    onChangeTime={setEditScheduleTime}
+                                />
+
+                                <View style={styles.editScheduleActions}>
+                                    <TouchableOpacity
+                                        onPress={() => setEditingScheduleTask(null)}
+                                        style={styles.editScheduleCancelBtn}
+                                    >
+                                        <Text style={styles.editScheduleCancelText}>
+                                            Cancel
+                                        </Text>
+                                    </TouchableOpacity>
+
+                                    <TouchableOpacity
+                                        onPress={handleSaveEditedSchedule}
+                                        disabled={savingEditSchedule}
+                                        style={styles.editScheduleSaveBtn}
+                                    >
+                                        {savingEditSchedule ? (
+                                            <ActivityIndicator color="#fff" />
+                                        ) : (
+                                            <>
+                                                <Ionicons
+                                                    name="checkmark-circle-outline"
+                                                    size={18}
+                                                    color="#fff"
+                                                />
+                                                <Text style={styles.createTaskBtnText}>
+                                                    Save Locally
+                                                </Text>
+                                            </>
+                                        )}
+                                    </TouchableOpacity>
+                                </View>
+                            </ScrollView>
+                        )}
+                    </View>
                 </View>
             </Modal>
             <Modal visible={caregiverModal} transparent animationType="fade">
